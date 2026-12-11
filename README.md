@@ -54,7 +54,15 @@ An agentic AI system that researches, writes, edits and manages a LinkedIn newsl
 
 ## Tech stack
 
-Python · uv · MCP Python SDK (FastMCP) · Claude API · Claude Agent SDK · SQLite · httpx · Typer · pytest · Docker · GitHub Actions
+Python · uv · **LangChain** · **LangGraph** · Claude (via `langchain-anthropic`) · MCP Python SDK (FastMCP) · SQLite · httpx · pytest · Docker · GitHub Actions
+
+## Run it
+
+```bash
+uv sync                      # install dependencies
+cp .env.example .env         # then add your ANTHROPIC_API_KEY
+uv run python examples/phase0/step3_langgraph_agent.py
+```
 
 ## Author
 
