@@ -65,7 +65,9 @@ if __name__ == "__main__":
         for node_name, output in update.items():
             last = output["messages"][-1]
             if node_name == "tools":
-                print(f"[cyan]tools[/cyan] -> {last.name}: {last.content}")
+                # The tools node returns one ToolMessage per tool call.
+                for tool_msg in output["messages"]:
+                    print(f"[cyan]tools[/cyan] -> {tool_msg.name}: {tool_msg.content}")
             elif last.tool_calls:
                 print(f"[magenta]agent[/magenta] -> requests {[c['name'] for c in last.tool_calls]}")
             else:
