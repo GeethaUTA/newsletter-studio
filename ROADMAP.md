@@ -280,39 +280,142 @@ while True:
 
 ### Concepts
 
-#### 1.1 Why MCP exists
-Before MCP, every AI app wired up every tool by hand: N apps × M tools = N×M integrations.
-**MCP (Model Context Protocol)** is a standard plug: build a tool server once, and it works in Claude Code, Claude Desktop, IDEs, your own agent, etc. Think "USB-C for AI tools."
+#### 1.1 The problem MCP solves
+In Phase 0 the tools lived **inside your script** (`model.bind_tools(ALL_TEXT_TOOLS)`), so only your script could use them. To use the same tools from Claude Code, Claude Desktop or Cursor, you'd rewrite them for each app, because every app connects tools its own way. Across the industry, that's every app × every tool:
 
-#### 1.2 Architecture: host, client, server
+```
+WITHOUT MCP:  every app × every tool = custom integration each time
+
+  Claude Code ──┬── custom code ── GitHub
+                ├── custom code ── Slack
+  Cursor ───────┼── custom code ── GitHub      ← same work repeated
+                ├── custom code ── Slack           over and over
+  Your agent ───┴── custom code ── GitHub
+```
+
+**MCP (Model Context Protocol)** is a **standard** way for AI apps to connect to tools and data. Build a tool server once, and every MCP-compatible app can use it.
+
+```
+WITH MCP:  build once, plug in anywhere
+
+  Claude Code ──┐                ┌── GitHub MCP server
+  Cursor ───────┼──── MCP ───────┼── Slack MCP server
+  Your agent ───┘                └── YOUR Newsletter Studio MCP server
+```
+
+**Analogy: USB-C.** Before USB-C, every device had its own charger. MCP is the standard plug for AI tools.
+
+#### 1.2 The three roles: host, client, server
 | Role | What it is | In this project |
 |---|---|---|
-| **Host** | The AI application the user interacts with | Claude Code, or your `studio` CLI |
-| **Client** | A connector inside the host, one per server | Created by the host automatically |
-| **Server** | Exposes capabilities (tools, data, prompts) | **Newsletter Studio server** (you build this) |
+| **Host** | The AI app you use. It contains the model and the agent loop | Claude Code, or your LangGraph agent |
+| **Client** | A connector **inside** the host; one client per server | Created automatically by the host |
+| **Server** | A separate program that **offers** tools and data | **Newsletter Studio server** (you build this) |
 
-Messages are **JSON-RPC 2.0**. The session starts with an **initialize** handshake where client and server exchange **capabilities** (what features each side supports).
+```
+┌─────────────── HOST (Claude Code) ───────────────┐
+│   🧠 Model + agent loop                            │
+│        │                                          │
+│   ┌────┴─────┐   ┌──────────┐                     │
+│   │ Client 1 │   │ Client 2 │                     │
+│   └────┬─────┘   └────┬─────┘                     │
+└────────┼──────────────┼───────────────────────────┘
+         │ MCP          │ MCP
+   ┌─────▼──────┐  ┌────▼─────────────┐
+   │ GitHub     │  │ Newsletter Studio│   ← SERVERS (separate programs)
+   │ server     │  │ server (yours)   │
+   └────────────┘  └──────────────────┘
+```
 
-#### 1.3 Transports
-- **stdio:** the host launches your server as a subprocess and talks over stdin/stdout. Local, simple, no network. *(Phase 1)*
-- **Streamable HTTP:** your server runs as a web service; clients connect over HTTP. Remote, multi-user, needs auth. *(Phase 9)*
+**Key point:** the **server contains no AI.** It's plain code that says "here are my tools" and runs them when asked. The model and its decisions live in the host.
 
-⚠️ With stdio, **never `print()` to stdout** in your server, because it corrupts the protocol. Log to stderr.
-
-#### 1.4 The three server primitives (know these cold)
-| Primitive | Who controls it | Analogy | Newsletter Studio examples |
-|---|---|---|---|
-| **Tools** | **Model** decides when to call | POST endpoint / function (an action) | `save_draft`, `search_arxiv` |
-| **Resources** | **App/user** decides what to attach | GET endpoint / file (read-only data) | `style://guide`, `drafts://12` |
-| **Prompts** | **User** picks from a menu | Slash-command template | `/outline_article topic="RAG"` |
+#### 1.3 What a server offers: tools, resources, prompts
+| Primitive | What it is | **Who decides** to use it | Like | Newsletter Studio examples |
+|---|---|---|---|---|
+| 🔧 **Tools** | Actions | 🧠 The **model** | A button the AI can press | `save_idea`, `save_draft`, `word_count` |
+| 📄 **Resources** | Read-only data with an address (URI) | 📱 The **app or user** | A document you attach to a chat | `style://guide`, `drafts://12` |
+| 💬 **Prompts** | Reusable instruction templates | 👤 The **user** | A saved template in a slash-command menu | `/outline_article topic="MCP"` |
 
 **Resource templates** are parameterized URIs, e.g. `drafts://{draft_id}`.
 
-### Build: `src/studio/server/main.py`
+#### 1.4 How client and server talk
+Messages are JSON in the **JSON-RPC 2.0** format. A session has four stages:
+
+1. **Handshake (`initialize`):** both sides introduce themselves and exchange **capabilities** (which features each supports).
+2. **Discovery (`tools/list`):** the client asks what tools exist. The reply has the same three things you saw in Phase 0 step 1: **name, description, input schema**.
+   ```json
+   {"tools": [{"name": "save_idea",
+               "description": "Save a new article idea to the idea bank.",
+               "inputSchema": {"type": "object",
+                               "properties": {"title": {"type": "string"}},
+                               "required": ["title"]}}]}
+   ```
+3. **Tool call (`tools/call`):** the model asks for a tool; the host forwards it through the client to the server.
+   ```json
+   // Client → Server
+   {"method": "tools/call", "params": {"name": "save_idea", "arguments": {"title": "MCP explained"}}}
+   // Server → Client
+   {"content": [{"type": "text", "text": "Saved idea #7: MCP explained"}]}
+   ```
+4. **Back to the loop:** the host gives the result to the model, and the agent loop continues exactly as in Phase 0.
+
+#### 1.5 How MCP relates to Phase 0
+**MCP doesn't replace tool calling. It changes where the tools come from.**
+
+```
+PHASE 0:                                  PHASE 1 (with MCP):
+
+🧠 Model: "run word_count"                🧠 Model: "run word_count"
+     ↓                                         ↓
+Your script runs the                      Host → Client → [MCP] → Server runs
+Python function directly                  the function, sends the result back
+     ↓                                         ↓
+Result → back to model                    Result → back to model
+```
+
+The model doesn't know or care that the tool lives in another program. **The agent loop is unchanged**; MCP is the plumbing between the loop and the tools.
+
+#### 1.6 Transports: how messages travel
+| Transport | How it works | When |
+|---|---|---|
+| **stdio** | The host **starts your server as a background program** and talks through standard input/output | Local servers *(Phase 1)* |
+| **Streamable HTTP** | Your server runs as a **web service**; clients connect over the network | Remote, multi-user servers; needs auth *(Phase 9)* |
+
+⚠️ With stdio, **never `print()` in your server**: stdout carries the protocol messages, so a stray print breaks the connection. Log to **stderr** instead.
+
+#### 1.7 What MCP is not
+- ❌ **Not an AI model.** Servers contain no AI.
+- ❌ **Not an agent framework.** LangGraph builds the agent; MCP connects it to tools.
+- ❌ **Not Claude-only.** Anthropic created it, but it's an open standard used across AI apps and providers.
+- ❌ **Not a replacement for APIs.** An MCP server often *wraps* an existing API (e.g. GitHub's) so AI apps can use it.
+
+#### 1.8 What you'll build: one server, three clients
+```
+           ┌──────────── Claude Code (subscription) ───┐
+           │              MCP (stdio)                  │
+           ▼                                           │
+  ┌─────────────────────────────┐                      │
+  │  Newsletter Studio server   │   ◀── MCP (stdio) ── Your LangGraph agent (Ollama)
+  │  🔧 save_idea, list_ideas,   │
+  │     save_draft, word_count   │   ◀── MCP Inspector (test with no AI at all)
+  │  📄 style://guide            │
+  │  💬 outline_article          │
+  └──────────────┬──────────────┘
+                 ▼
+             SQLite DB
+```
+
+#### ✏️ Check your understanding
+1. Where does the AI model live: in the host or the server?
+2. You want Claude to read your style guide whenever you attach it. Tool, resource or prompt?
+3. Why does `print()` break a stdio server?
+4. From the model's point of view, what's the difference between Phase 0 tools and MCP tools?
+
+### Build: `src/newsletter_studio/server/main.py`
 
 ```python
 from mcp.server.fastmcp import FastMCP
-from studio.db import repo  # your SQLite helpers
+from newsletter_studio.db import repo  # your SQLite helpers
 
 mcp = FastMCP("newsletter-studio")
 
@@ -359,12 +462,24 @@ if __name__ == "__main__":
 
 FastMCP turns your **type hints into JSON Schema** and your **docstring into the tool description** automatically.
 
-### Test it
-1. **MCP Inspector** (visual debugger): `npx @modelcontextprotocol/inspector uv run python -m studio.server.main`. Click tools, call them, see raw JSON-RPC.
-2. **Connect to Claude Code:** `claude mcp add newsletter -- uv run python -m studio.server.main`. Then just chat: *"Save an idea about MCP security and list my ideas."*
-3. **Unit tests:** test `repo` functions directly with pytest; test tools via the SDK's in-memory client.
+### Test it with three clients
+1. **MCP Inspector** (visual debugger, no AI): `npx @modelcontextprotocol/inspector uv run python -m newsletter_studio.server.main`. Click tools, call them, see the raw JSON-RPC.
+2. **Claude Code** (your subscription): `claude mcp add newsletter -- uv run python -m newsletter_studio.server.main`. Then chat: *"Save an idea about MCP security and list my ideas."*
+3. **Your LangGraph agent** (Ollama): load the server's tools with `langchain-mcp-adapters` and hand them to `create_agent()`:
+   ```python
+   from langchain_mcp_adapters.client import MultiServerMCPClient
+   from langchain.agents import create_agent
 
-✅ **Done when:** Claude Code can create, list, and draft ideas through *your* server, and you can explain tools vs resources vs prompts.
+   client = MultiServerMCPClient({
+       "newsletter": {"command": "uv", "args": ["run", "python", "-m", "newsletter_studio.server.main"],
+                      "transport": "stdio"},
+   })
+   tools = await client.get_tools()          # MCP tools → LangChain tools
+   agent = create_agent(get_model(), tools)  # same agent as Phase 0, tools now come from MCP
+   ```
+4. **Unit tests:** test `repo` functions directly with pytest; test tools via the SDK's in-memory client.
+
+✅ **Done when:** Claude Code **and** your LangGraph agent both create, list and draft ideas through *your* server, and you can answer the four check-your-understanding questions above.
 
 ---
 
