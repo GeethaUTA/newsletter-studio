@@ -41,8 +41,8 @@ An agentic AI system that researches, writes, edits and manages a LinkedIn newsl
 
 | Phase | Topic | Status |
 |---|---|---|
-| 0 | Foundations: hand-built agent loop | ⬜ Not started |
-| 1 | First MCP server | ⬜ Not started |
+| 0 | Foundations: hand-built agent loop | ✅ Done ([examples](examples/phase0)) |
+| 1 | First MCP server | 🔄 Up next |
 | 2 | Tool design and external data | ⬜ Not started |
 | 3 | Context engineering and memory | ⬜ Not started |
 | 4 | Skills, subagents, hooks, plugins | ⬜ Not started |
