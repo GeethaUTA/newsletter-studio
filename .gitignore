@@ -13,6 +13,7 @@ __pycache__/
 .mypy_cache/
 dist/
 build/
+content/
 
 # Local data
 *.db
