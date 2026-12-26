@@ -41,8 +41,8 @@ An agentic AI system that researches, writes, edits and manages a LinkedIn newsl
 
 | Phase | Topic | Status |
 |---|---|---|
-| 0 | Foundations: hand-built agent loop | ✅ Done ([examples](examples/phase0)) |
-| 1 | First MCP server | 🔄 In progress ([step 1 done](examples/phase1)) |
+| 0 | Foundations: hand-built agent loop | ✅ Done ([guide](examples/phase0)) |
+| 1 | First MCP server | 🔄 In progress ([guide](examples/phase1)) |
 | 2 | Tool design and external data | ⬜ Not started |
 | 3 | Context engineering and memory | ⬜ Not started |
 | 4 | Skills, subagents, hooks, plugins | ⬜ Not started |
@@ -52,17 +52,43 @@ An agentic AI system that researches, writes, edits and manages a LinkedIn newsl
 | 8 | Security and guardrails | ⬜ Not started |
 | 9 | Production | ⬜ Not started |
 
+## How this repo is documented
+
+| Document | Purpose |
+|---|---|
+| [ROADMAP.md](ROADMAP.md) | The plan: concepts and what gets built in every phase |
+| `examples/phaseN/README.md` | Hands-on guide for each phase: how to run it, results, screenshots, lessons learned |
+| [LEARNING_LOG.md](LEARNING_LOG.md) | Personal reflections from each phase |
+
+Every phase guide follows the same layout: **Goal → Status → What's in this folder → Prerequisites → Steps → Results → Lessons learned → Try it yourself → Done when.**
+
 ## Tech stack
 
-Python · uv · **LangChain** · **LangGraph** · Claude (via `langchain-anthropic`) · MCP Python SDK (FastMCP) · SQLite · httpx · pytest · Docker · GitHub Actions
+| Layer | Choice |
+|---|---|
+| Language and tooling | Python 3.12 · uv |
+| Agent framework | **LangChain** · **LangGraph** |
+| Model | **Ollama + Qwen3 8B** (local and free, the default) · Claude via `langchain-anthropic` (optional) |
+| MCP | MCP Python SDK v2 (`MCPServer`) · MCP Inspector |
+| Storage | SQLite |
+| Later phases | httpx · pytest · Docker · GitHub Actions |
+
+To switch to Claude, set `MODEL_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `.env`. No code changes are needed.
 
 ## Run it
 
 ```bash
 uv sync                      # install dependencies
-cp .env.example .env         # then add your ANTHROPIC_API_KEY
-uv run python examples/phase0/step3_langgraph_agent.py
+brew install ollama          # one-time: the free local model runner
+brew services start ollama
+ollama pull qwen3:8b         # one-time, ~5 GB
+cp .env.example .env         # defaults to Ollama, so no API key needed
+
+uv run python examples/phase0/step3_langgraph_agent.py   # Phase 0: the agent loop
+uv run python examples/phase1/step1_raw_client.py        # Phase 1: talk to the MCP server
 ```
+
+Each phase's guide in `examples/phaseN/README.md` has the full steps.
 
 ## Author
 
