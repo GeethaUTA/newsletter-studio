@@ -2,6 +2,7 @@
 
 Phase 1, step 1: the three Phase 0 text tools, now served over MCP so that
 ANY MCP client (Claude Code, MCP Inspector, your LangGraph agent) can use them.
+Phase 1, step 2: idea bank tools backed by SQLite (save_idea, list_ideas, save_draft).
 
 Run it directly (it will sit and wait for a client on stdin/stdout):
     uv run python -m newsletter_studio.server.main
@@ -11,9 +12,12 @@ Note: this is MCP Python SDK v2, where FastMCP was renamed to MCPServer.
 
 import logging
 import sys
+from contextlib import contextmanager
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
+from newsletter_studio.db import repo
 from newsletter_studio.tools import text
 
 # stdio servers talk to the client over stdout, so a stray print() would
@@ -64,6 +68,63 @@ def check_linkedin_hook(text_to_check: str) -> dict:
     """
     log.info("check_linkedin_hook called")
     return text.check_linkedin_hook.invoke({"text": text_to_check})
+
+
+# ── IDEA BANK TOOLS (Phase 1, step 2) ──
+# These tools CHANGE STATE: they write to a SQLite database (data/studio.db).
+#
+# Errors: the MCP SDK treats exceptions in two ways.
+#   ToolError      -> an EXPECTED failure. The model sees your message
+#                     ("No idea with id 999...") and can recover.
+#   anything else  -> a CRASH. The model only sees "Error executing tool X";
+#                     the details stay in the server log (so secrets never leak).
+# repo.py raises ValueError for bad input (it knows nothing about MCP), so we
+# translate those into ToolError here.
+
+
+@contextmanager
+def expected_errors():
+    """Turn ValueError (bad input) into ToolError so the model sees the message."""
+    try:
+        yield
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+def save_idea(title: str, notes: str = "", tags: list[str] | None = None) -> dict:
+    """Save a new article idea to the idea bank.
+
+    Use this when the user mentions something they might write about.
+    Returns the saved idea, including its id (needed for save_draft).
+    """
+    log.info("save_idea called: %r", title)
+    with expected_errors():
+        return repo.create_idea(title, notes, tags)
+
+
+@mcp.tool()
+def list_ideas(status: str = "new", limit: int = 20) -> list[dict]:
+    """List article ideas from the idea bank, newest first.
+
+    status: 'new' (default), 'drafting', 'published', or 'all'.
+    limit: how many to return (max 100).
+    """
+    log.info("list_ideas called: status=%s limit=%s", status, limit)
+    with expected_errors():
+        return repo.list_ideas(status, limit)
+
+
+@mcp.tool()
+def save_draft(idea_id: int, title: str, body_markdown: str) -> dict:
+    """Save the draft article for an idea, overwriting any earlier draft.
+
+    idea_id must come from save_idea or list_ideas. The body must be Markdown.
+    Saving a draft moves the idea's status from 'new' to 'drafting'.
+    """
+    log.info("save_draft called: idea_id=%s", idea_id)
+    with expected_errors():
+        return repo.upsert_draft(idea_id, title, body_markdown)
 
 
 if __name__ == "__main__":
