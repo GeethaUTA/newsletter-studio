@@ -1,4 +1,8 @@
-"""SQLite helpers for the idea bank.
+"""The idea bank's REPOSITORY: the one place that reads and writes the database.
+
+"repo" here means the Repository pattern (not a GitHub repo). The rest of the
+code asks for data with plain function calls like create_idea(...) and never
+writes SQL itself. If the database ever changes, only this file changes.
 
 Plain Python, no MCP and no AI. The MCP server calls these functions;
 keeping them separate means they can be tested (and reused) on their own.
@@ -23,6 +27,7 @@ from pathlib import Path
 # the client launches the server from.
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "studio.db"
+STYLE_GUIDE_PATH = PROJECT_ROOT / "data" / "style_guide.md"
 
 VALID_STATUSES = ("new", "drafting", "published")
 
@@ -135,3 +140,10 @@ def upsert_draft(idea_id: int, title: str, body_markdown: str) -> dict:
             (idea_id,),
         ).fetchone()
     return dict(draft)
+
+
+def get_draft(idea_id: int) -> dict | None:
+    """The full draft for an idea (including the body), or None if there isn't one."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM drafts WHERE idea_id = ?", (idea_id,)).fetchone()
+    return dict(row) if row else None

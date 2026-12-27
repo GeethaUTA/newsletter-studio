@@ -10,8 +10,8 @@
 |---|---|---|
 | 1 | Minimal server with the 3 Phase 0 tools, a hand-written client, and MCP Inspector | ✅ Done |
 | 2 | SQLite idea bank: `save_idea`, `list_ideas`, `save_draft` | ✅ Done |
-| 3 | `style://guide` resource and `outline_article` prompt | ⬜ Next |
-| 4 | Connect Claude Code and the LangGraph agent | ⬜ |
+| 3 | `style://guide` resource and `outline_article` prompt | ✅ Done |
+| 4 | Connect Claude Code and the LangGraph agent | ⬜ Next |
 
 ## What's in this folder
 
@@ -19,6 +19,7 @@
 |---|---|
 | [`step1_raw_client.py`](step1_raw_client.py) | A hand-written MCP client that shows each protocol stage |
 | [`step2_idea_bank.py`](step2_idea_bank.py) | A client that saves ideas and a draft, and triggers an error on purpose |
+| [`step3_resources_prompts.py`](step3_resources_prompts.py) | A client that lists and reads resources, and fills in a prompt |
 
 Shared code:
 
@@ -27,6 +28,7 @@ Shared code:
 | [`src/newsletter_studio/server/main.py`](../../src/newsletter_studio/server/main.py) | **The MCP server** |
 | [`src/newsletter_studio/tools/text.py`](../../src/newsletter_studio/tools/text.py) | The Phase 0 tool logic, reused by the server |
 | [`src/newsletter_studio/db/repo.py`](../../src/newsletter_studio/db/repo.py) | SQLite helpers for the idea bank (no MCP, no AI) |
+| [`data/style_guide.md`](../../data/style_guide.md) | My newsletter's voice and rules, served as `style://guide`. **Edit it freely** |
 
 ## Prerequisites
 
@@ -204,6 +206,74 @@ A good error message says **what to do next** ("Call list_ideas to see valid ids
 
 **Try it in the Inspector too:** reconnect, and the 3 new tools appear. Calls there use your **real** database, `data/studio.db`.
 
+### Step 3: Resources and prompts
+
+The server now uses all three MCP building blocks:
+
+| | 🔧 Tools | 📄 Resources | 💬 Prompts |
+|---|---|---|---|
+| **Who decides to use it** | The **model** | The **app** (or the user attaching it) | The **user** |
+| **What it is** | An action | Read-only data with a URI | A message template |
+| **Ours** | `save_idea`, `word_count`, ... | `style://guide`, `drafts://{idea_id}` | `outline_article(topic, audience)` |
+| **Real-life analogy** | A button the AI can press | A document on the desk | A recipe card you hand over |
+| **Decorator** | `@mcp.tool()` | `@mcp.resource("uri")` | `@mcp.prompt()` |
+
+**Resources:**
+
+```python
+@mcp.resource("style://guide", mime_type="text/markdown")
+def style_guide() -> str:
+    return repo.STYLE_GUIDE_PATH.read_text()
+
+@mcp.resource("drafts://{idea_id}", mime_type="text/markdown")   # a TEMPLATE
+def draft(idea_id: int) -> str:
+    ...
+```
+
+- **Static resource** (`style://guide`): one fixed URI. The content comes from [`data/style_guide.md`](../../data/style_guide.md), so editing that file changes the voice everywhere, with no code changes.
+- **Resource template** (`drafts://{idea_id}`): one definition for many resources (`drafts://1`, `drafts://2`, ...). The `{idea_id}` in the URI becomes the function argument.
+- **Why not a tool?** Reading a draft has no side effects, and the *app* can attach it as context (in Claude Code, type `@` and pick it) without the model spending a tool call.
+
+**Prompts:**
+
+```python
+@mcp.prompt()
+def outline_article(topic: str, audience: str = "software engineers") -> str:
+    return f"Outline a LinkedIn newsletter article... {style_guide_text} ..."
+```
+
+A prompt runs **no AI**. It fills a template and returns **messages**; the host sends those to the model. In Claude Code it becomes a slash command. The style guide is pasted *into* the prompt, so the model gets it even in apps that never read resources.
+
+**Run it:**
+
+```bash
+uv run python examples/phase1/step3_resources_prompts.py
+```
+
+It uses its own demo database, `data/step3_demo.db`, reset each run.
+
+**What to look for:**
+
+| Stage | MCP method | What it shows |
+|---|---|---|
+| Handshake | `initialize` | Capabilities are now `tools=True, resources=True, prompts=True` |
+| 1. Discovery | `resources/list`, `resources/templates/list` | `style://guide`, and `drafts://{idea_id}` marked as a template |
+| 2. Read static | `resources/read` | The top of the style guide |
+| 3. Read template | `resources/read` | `drafts://1` returns the draft that a **tool** saved a moment earlier |
+| 4. Read missing | `resources/read` | `MCPError -32602: No draft for idea 999...` |
+| 5. Prompts | `prompts/list`, `prompts/get` | `outline_article(topic*, audience)`, then a filled-in **user message** |
+
+**Errors differ by building block:**
+
+| | Expected failure raised as | Client receives |
+|---|---|---|
+| Tool | `ToolError` | A normal result with `is_error=True` (the model reads it) |
+| Resource | `ResourceNotFoundError` / `ResourceError` | A **protocol error** (`MCPError`), an exception in the client |
+
+The difference makes sense: tool errors go back to the **model** so it can retry, while resource errors go to the **app**, which asked for that URI.
+
+**In the Inspector:** reconnect, then open the **Resources** and **Prompts** tabs. They're no longer empty. For the template, type an id into `drafts://{idea_id}`.
+
 ## Results
 
 ![MCP Inspector connected to the newsletter-studio server, running readability_score](../../docs/images/phase1-mcp-inspector.png)
@@ -218,9 +288,11 @@ A good error message says **what to do next** ("Call list_ideas to see valid ids
 | **"Execute Tool" → Results** | The tool's output, returned in 25 ms | `tools/call` |
 | **Right: Server Console** | The server's **stderr logs** (`[server] readability_score called`), one per call | (logging) |
 | **Right: "Protocol" tab** | The raw JSON-RPC messages for every request and response | all |
-| **Prompts / Resources tabs** | Empty for now; filled in step 3 | |
+| **Prompts / Resources tabs** | Empty in this screenshot; filled in step 3 | |
 
 **Step 2 run** (`step2_idea_bank.py`): 6 tools listed; 2 ideas saved (ids 1 and 2); the draft for idea #1 saved with 32 words and its status moved `new → drafting`; the idea #999 call returned `is_error=True` with the reason.
+
+**Step 3 run** (`step3_resources_prompts.py`): all three capabilities `True`; 1 resource plus 1 template listed; `style://guide` and `drafts://1` read back correctly; `drafts://999` raised `MCPError -32602`; `outline_article` returned one user message containing the topic, the audience and the full style guide.
 
 ## Lessons learned
 
@@ -247,6 +319,8 @@ If a model had received "difficult" for "hello", it would have given bad advice,
 | Call `list_ideas` with `status="old"` | Inspector | A `ToolError` with a helpful message |
 | Remove `with expected_errors():` from `save_draft`, rerun step 2 | `server/main.py` | The model loses the reason (a "crash") |
 | Run `sqlite3 data/studio.db "SELECT * FROM ideas"` | Terminal | The data is just a file; MCP isn't magic storage |
+| Edit a rule in `data/style_guide.md`, rerun step 3 | `data/` | Resources are live: the change appears with no restart of your code |
+| Call `get_prompt` with an empty `topic`, or none at all | `step3_resources_prompts.py` | Required prompt arguments are enforced |
 
 ## Done when
 
@@ -255,5 +329,6 @@ If a model had received "difficult" for "hello", it would have given bad advice,
 - [x] I can point to the handshake, discovery and tool call in the Inspector
 - [x] The idea bank tools work (step 2)
 - [x] I can explain the difference between `ToolError` and a crash
-- [ ] The resource and prompt work (step 3)
+- [x] The resource and prompt work (step 3)
+- [x] I can explain who controls tools vs. resources vs. prompts
 - [ ] Claude Code **and** my LangGraph agent use the server (step 4)

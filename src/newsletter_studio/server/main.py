@@ -3,6 +3,7 @@
 Phase 1, step 1: the three Phase 0 text tools, now served over MCP so that
 ANY MCP client (Claude Code, MCP Inspector, your LangGraph agent) can use them.
 Phase 1, step 2: idea bank tools backed by SQLite (save_idea, list_ideas, save_draft).
+Phase 1, step 3: resources (style://guide, drafts://{idea_id}) and a prompt (outline_article).
 
 Run it directly (it will sit and wait for a client on stdin/stdout):
     uv run python -m newsletter_studio.server.main
@@ -15,7 +16,7 @@ import sys
 from contextlib import contextmanager
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
 
 from newsletter_studio.db import repo
 from newsletter_studio.tools import text
@@ -125,6 +126,61 @@ def save_draft(idea_id: int, title: str, body_markdown: str) -> dict:
     log.info("save_draft called: idea_id=%s", idea_id)
     with expected_errors():
         return repo.upsert_draft(idea_id, title, body_markdown)
+
+
+# ── RESOURCES (Phase 1, step 3): read-only context ──
+# Tools are called by the MODEL. Resources are read by the APP (the host):
+# the app (or the user) decides to attach them to the conversation as context.
+# Each one has a URI, like a web address.
+
+
+@mcp.resource("style://guide", mime_type="text/markdown")
+def style_guide() -> str:
+    """My newsletter's voice, audience, structure and formatting rules."""
+    log.info("resource read: style://guide")
+    return repo.STYLE_GUIDE_PATH.read_text()
+
+
+# A URI with {placeholders} is a RESOURCE TEMPLATE: one definition, many
+# resources (drafts://1, drafts://2, ...). The placeholder becomes the argument.
+@mcp.resource("drafts://{idea_id}", mime_type="text/markdown")
+def draft(idea_id: int) -> str:
+    """The full Markdown of the draft for an idea."""
+    log.info("resource read: drafts://%s", idea_id)
+    found = repo.get_draft(idea_id)
+    if found is None:
+        # The resource equivalent of ToolError: the client sees this message.
+        raise ResourceNotFoundError(f"No draft for idea {idea_id}. Save one with save_draft first.")
+    return found["body_markdown"]
+
+
+# ── PROMPTS (Phase 1, step 3): reusable templates the USER picks ──
+# A prompt turns a few arguments into ready-made messages for the model.
+# In Claude Code it shows up as a slash command: /mcp__newsletter__outline_article
+
+
+@mcp.prompt()
+def outline_article(topic: str, audience: str = "software engineers") -> str:
+    """Outline a LinkedIn newsletter article that follows my style guide."""
+    log.info("prompt requested: outline_article(%r)", topic)
+    # The style guide is pasted INTO the prompt, so the model gets it even if
+    # the host app never reads resources on its own.
+    return f"""Outline a LinkedIn newsletter article.
+
+Topic: {topic}
+Audience: {audience}
+
+Follow this style guide exactly:
+
+{repo.STYLE_GUIDE_PATH.read_text()}
+
+Give me:
+1. Three hook options (each under 210 characters). Check them with check_linkedin_hook.
+2. A section-by-section outline with 2-3 bullet points per section.
+3. One concrete example, analogy or code snippet to include.
+4. A closing question for readers.
+
+When I approve the outline, save it as an idea with save_idea."""
 
 
 if __name__ == "__main__":
