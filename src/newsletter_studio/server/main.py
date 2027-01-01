@@ -14,9 +14,11 @@ Note: this is MCP Python SDK v2, where FastMCP was renamed to MCPServer.
 import logging
 import sys
 from contextlib import contextmanager
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
+from pydantic import Field
 
 from newsletter_studio.db import repo
 from newsletter_studio.tools import text
@@ -92,8 +94,18 @@ def expected_errors():
         raise ToolError(str(exc)) from exc
 
 
+# Annotated[type, Field(description=...)] puts a description (and examples) on
+# each PARAMETER in the input schema. Without them, a small model kept sending
+# tags as {"security": "security"} instead of ["security"]. (Phase 1, step 4)
 @mcp.tool()
-def save_idea(title: str, notes: str = "", tags: list[str] | None = None) -> dict:
+def save_idea(
+    title: Annotated[str, Field(description="Short working title, e.g. 'MCP security for enterprises'.")],
+    notes: Annotated[str, Field(description="Optional notes: angle, examples, links.")] = "",
+    tags: Annotated[
+        list[str],
+        Field(description="A JSON LIST of lowercase strings, e.g. [\"mcp\", \"security\"]. Not an object."),
+    ] = [],
+) -> dict:
     """Save a new article idea to the idea bank.
 
     Use this when the user mentions something they might write about.
@@ -105,7 +117,13 @@ def save_idea(title: str, notes: str = "", tags: list[str] | None = None) -> dic
 
 
 @mcp.tool()
-def list_ideas(status: str = "new", limit: int = 20) -> list[dict]:
+def list_ideas(
+    status: Annotated[
+        Literal["new", "drafting", "published", "all"],
+        Field(description="Which ideas to return. Use 'all' to see every idea."),
+    ] = "new",
+    limit: Annotated[int, Field(description="How many ideas to return (1-100).", ge=1, le=100)] = 20,
+) -> list[dict]:
     """List article ideas from the idea bank, newest first.
 
     status: 'new' (default), 'drafting', 'published', or 'all'.
@@ -117,7 +135,11 @@ def list_ideas(status: str = "new", limit: int = 20) -> list[dict]:
 
 
 @mcp.tool()
-def save_draft(idea_id: int, title: str, body_markdown: str) -> dict:
+def save_draft(
+    idea_id: Annotated[int, Field(description="The id returned by save_idea or list_ideas. Never guess it.")],
+    title: Annotated[str, Field(description="The article title.")],
+    body_markdown: Annotated[str, Field(description="The full draft, in Markdown.")],
+) -> dict:
     """Save the draft article for an idea, overwriting any earlier draft.
 
     idea_id must come from save_idea or list_ideas. The body must be Markdown.

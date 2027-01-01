@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "newsletter": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "newsletter_studio.server.main"]
+    }
+  }
+}

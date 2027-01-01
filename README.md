@@ -42,8 +42,8 @@ An agentic AI system that researches, writes, edits and manages a LinkedIn newsl
 | Phase | Topic | Status |
 |---|---|---|
 | 0 | Foundations: hand-built agent loop | ✅ Done ([guide](examples/phase0)) |
-| 1 | First MCP server | 🔄 In progress ([guide](examples/phase1)) |
-| 2 | Tool design and external data | ⬜ Not started |
+| 1 | First MCP server | ✅ Done ([guide](examples/phase1)) |
+| 2 | Tool design and external data | ⏭️ Next |
 | 3 | Context engineering and memory | ⬜ Not started |
 | 4 | Skills, subagents, hooks, plugins | ⬜ Not started |
 | 5 | Building my own agent | ⬜ Not started |
@@ -86,6 +86,7 @@ cp .env.example .env         # defaults to Ollama, so no API key needed
 
 uv run python examples/phase0/step3_langgraph_agent.py   # Phase 0: the agent loop
 uv run python examples/phase1/step1_raw_client.py        # Phase 1: talk to the MCP server
+uv run python examples/phase1/step4_langgraph_agent.py   # Phase 1: an AI agent using the MCP server
 ```
 
 Each phase's guide in `examples/phaseN/README.md` has the full steps.

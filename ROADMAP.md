@@ -167,6 +167,8 @@ You won't build all of this at once. Each phase adds a few files.
 
 **Goal:** understand what an "agent" actually is *before* using any framework. Build a 60-line agent by hand.
 
+> ✅ **Status: done.** Hands-on guide with steps, results and lessons: [examples/phase0/README.md](examples/phase0/README.md)
+
 ### Concepts
 
 #### 0.1 LLMs, tokens, and the context window
@@ -277,6 +279,8 @@ while True:
 ## Phase 1: Your First MCP Server (Week 2)
 
 **Goal:** move your tools out of your script and into a **reusable server** that *any* AI app can use.
+
+> ✅ **Status: done.** Hands-on guide with all 4 steps, results, screenshots and lessons: [examples/phase1/README.md](examples/phase1/README.md)
 
 ### Concepts
 
@@ -413,71 +417,81 @@ The model doesn't know or care that the tool lives in another program. **The age
 
 ### Build: `src/newsletter_studio/server/main.py`
 
+> This project uses **MCP Python SDK v2**, where `FastMCP` was renamed to **`MCPServer`**. Most tutorials still show the v1 name; the decorators work the same way. Full code: [`server/main.py`](src/newsletter_studio/server/main.py).
+
 ```python
-from mcp.server.fastmcp import FastMCP
-from newsletter_studio.db import repo  # your SQLite helpers
+from typing import Annotated, Literal
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
+from pydantic import Field
+from newsletter_studio.db import repo  # the Repository: all SQLite code lives here
 
-mcp = FastMCP("newsletter-studio")
+mcp = MCPServer(name="newsletter-studio",
+                instructions="Tools for checking and managing LinkedIn newsletter drafts.")
 
-# ── TOOLS: actions the model can take ──
+# ── TOOLS: actions the MODEL decides to take ──
 @mcp.tool()
-def save_idea(title: str, notes: str = "", tags: list[str] | None = None) -> dict:
-    """Save a new article idea to the idea bank.
-
-    Use when the user mentions a topic they might want to write about.
-    Returns the new idea's id.
-    """
-    return repo.create_idea(title, notes, tags or [])
+def save_idea(
+    title: Annotated[str, Field(description="Short working title.")],
+    notes: Annotated[str, Field(description="Optional notes.")] = "",
+    tags: Annotated[list[str], Field(description='A JSON LIST of strings, e.g. ["mcp", "security"].')] = [],
+) -> dict:
+    """Save a new article idea to the idea bank. Returns the idea, including its id."""
+    return repo.create_idea(title, notes, tags)
 
 @mcp.tool()
-def list_ideas(status: str = "new", limit: int = 20) -> list[dict]:
-    """List article ideas filtered by status ('new', 'drafting', 'published')."""
+def list_ideas(status: Literal["new", "drafting", "published", "all"] = "new", limit: int = 20) -> list[dict]:
+    """List article ideas from the idea bank, newest first."""
     return repo.list_ideas(status, limit)
 
 @mcp.tool()
 def save_draft(idea_id: int, title: str, body_markdown: str) -> dict:
-    """Save or overwrite the draft for an idea. Body must be Markdown."""
-    return repo.upsert_draft(idea_id, title, body_markdown)
+    """Save the draft for an idea. idea_id must come from save_idea or list_ideas."""
+    try:
+        return repo.upsert_draft(idea_id, title, body_markdown)
+    except ValueError as exc:
+        raise ToolError(str(exc))  # expected failure: the MODEL sees this message
 
-# ── RESOURCES: read-only context ──
-@mcp.resource("style://guide")
+# ── RESOURCES: read-only context the APP attaches ──
+@mcp.resource("style://guide", mime_type="text/markdown")
 def style_guide() -> str:
-    """The author's voice, audience, and formatting rules."""
-    return open("data/style_guide.md").read()
+    """My newsletter's voice, audience, structure and formatting rules."""
+    return repo.STYLE_GUIDE_PATH.read_text()
 
-@mcp.resource("drafts://{draft_id}")
-def get_draft(draft_id: int) -> str:
-    """Full Markdown of a draft."""
-    return repo.get_draft(draft_id)["body_markdown"]
+@mcp.resource("drafts://{idea_id}", mime_type="text/markdown")   # a resource TEMPLATE
+def draft(idea_id: int) -> str:
+    """The full Markdown of the draft for an idea."""
+    found = repo.get_draft(idea_id)
+    if found is None:
+        raise ResourceNotFoundError(f"No draft for idea {idea_id}.")
+    return found["body_markdown"]
 
-# ── PROMPTS: reusable templates ──
+# ── PROMPTS: templates the USER picks ──
 @mcp.prompt()
 def outline_article(topic: str, audience: str = "software engineers") -> str:
-    """Create an outline for a newsletter article."""
-    return f"Read style://guide, then outline a LinkedIn newsletter article on '{topic}' for {audience}. ..."
+    """Outline a LinkedIn newsletter article that follows my style guide."""
+    return f"Outline an article on '{topic}' for {audience}. Follow this style guide:\n\n{repo.STYLE_GUIDE_PATH.read_text()}"
 
 if __name__ == "__main__":
-    mcp.run()  # stdio by default
+    mcp.run()  # stdio by default; logs go to stderr, never print()
 ```
 
-FastMCP turns your **type hints into JSON Schema** and your **docstring into the tool description** automatically.
+The SDK turns your **type hints into JSON Schema**, your **docstring into the tool description**, and `Field(description=...)` into **per-parameter descriptions** (which turned out to matter: see the guide's lessons).
 
 ### Test it with three clients
-1. **MCP Inspector** (visual debugger, no AI): `npx @modelcontextprotocol/inspector uv run python -m newsletter_studio.server.main`. Click tools, call them, see the raw JSON-RPC.
-2. **Claude Code** (your subscription): `claude mcp add newsletter -- uv run python -m newsletter_studio.server.main`. Then chat: *"Save an idea about MCP security and list my ideas."*
-3. **Your LangGraph agent** (Ollama): load the server's tools with `langchain-mcp-adapters` and hand them to `create_agent()`:
+1. **MCP Inspector** (visual debugger, no AI): `npx -y @modelcontextprotocol/inspector .venv/bin/python -m newsletter_studio.server.main`. Click tools, call them, see the raw JSON-RPC.
+2. **Claude Code** (your subscription): the project-scoped [`.mcp.json`](.mcp.json) tells Claude Code how to start the server; approve it when asked, then chat: *"Save an idea about MCP security and list my ideas."* Also try `@newsletter:style://guide` (resource) and `/mcp__newsletter__outline_article` (prompt).
+3. **Your LangGraph agent** (Ollama): `langchain-mcp-adapters` only supports MCP SDK **v1**, so this project uses its own small adapter, [`mcp_adapter.py`](src/newsletter_studio/mcp_adapter.py) (MCP tools → LangChain `StructuredTool`s):
    ```python
-   from langchain_mcp_adapters.client import MultiServerMCPClient
    from langchain.agents import create_agent
+   from newsletter_studio.mcp_adapter import connect_to_server, load_mcp_tools, read_text_resource
 
-   client = MultiServerMCPClient({
-       "newsletter": {"command": "uv", "args": ["run", "python", "-m", "newsletter_studio.server.main"],
-                      "transport": "stdio"},
-   })
-   tools = await client.get_tools()          # MCP tools → LangChain tools
-   agent = create_agent(get_model(), tools)  # same agent as Phase 0, tools now come from MCP
+   async with connect_to_server() as session:
+       tools = await load_mcp_tools(session)                          # tools/list → LangChain tools
+       guide = await read_text_resource(session, "style://guide")     # the APP attaches the resource
+       agent = create_agent(get_model(), tools, system_prompt=guide)  # same agent as Phase 0, tools from MCP
    ```
-4. **Unit tests:** test `repo` functions directly with pytest; test tools via the SDK's in-memory client.
+4. **Unit tests** (later): test `repo` functions directly with pytest; test tools via the SDK's in-memory client.
 
 ✅ **Done when:** Claude Code **and** your LangGraph agent both create, list and draft ideas through *your* server, and you can answer the four check-your-understanding questions above.
 

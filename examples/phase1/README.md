@@ -11,7 +11,7 @@
 | 1 | Minimal server with the 3 Phase 0 tools, a hand-written client, and MCP Inspector | ✅ Done |
 | 2 | SQLite idea bank: `save_idea`, `list_ideas`, `save_draft` | ✅ Done |
 | 3 | `style://guide` resource and `outline_article` prompt | ✅ Done |
-| 4 | Connect Claude Code and the LangGraph agent | ⬜ Next |
+| 4 | Connect Claude Code and the LangGraph agent | ✅ Done |
 
 ## What's in this folder
 
@@ -20,6 +20,7 @@
 | [`step1_raw_client.py`](step1_raw_client.py) | A hand-written MCP client that shows each protocol stage |
 | [`step2_idea_bank.py`](step2_idea_bank.py) | A client that saves ideas and a draft, and triggers an error on purpose |
 | [`step3_resources_prompts.py`](step3_resources_prompts.py) | A client that lists and reads resources, and fills in a prompt |
+| [`step4_langgraph_agent.py`](step4_langgraph_agent.py) | **A real AI uses the server:** the Phase 0 agent on Ollama, with the server's tools |
 
 Shared code:
 
@@ -29,12 +30,15 @@ Shared code:
 | [`src/newsletter_studio/tools/text.py`](../../src/newsletter_studio/tools/text.py) | The Phase 0 tool logic, reused by the server |
 | [`src/newsletter_studio/db/repo.py`](../../src/newsletter_studio/db/repo.py) | SQLite helpers for the idea bank (no MCP, no AI) |
 | [`data/style_guide.md`](../../data/style_guide.md) | My newsletter's voice and rules, served as `style://guide`. **Edit it freely** |
+| [`src/newsletter_studio/mcp_adapter.py`](../../src/newsletter_studio/mcp_adapter.py) | My own MCP → LangChain adapter (step 4) |
+| [`.mcp.json`](../../.mcp.json) | Tells Claude Code how to start the server (step 4) |
 
 ## Prerequisites
 
 ```bash
 uv sync               # installs the MCP Python SDK ("mcp[cli]")
 brew install node     # one-time, needed for MCP Inspector
+brew services start ollama   # step 4 only: the local model (see Phase 0)
 ```
 
 ## Steps
@@ -274,6 +278,88 @@ The difference makes sense: tool errors go back to the **model** so it can retry
 
 **In the Inspector:** reconnect, then open the **Resources** and **Prompts** tabs. They're no longer empty. For the template, type an id into `drafts://{idea_id}`.
 
+### Step 4: A real AI uses the server
+
+Steps 1–3 used scripts and the Inspector as the client, so **we** chose every tool call. Now real AI apps are the hosts, and the **model** decides which tools to call and with which arguments.
+
+The same server, with no code changes, is used by two very different hosts. That's MCP's "build once, use from any AI app" promise, tested:
+
+```
+Claude Code (Claude, cloud) ──┐
+                              ├── MCP ── Newsletter Studio server ── SQLite
+LangGraph agent (Qwen3, local)┘
+```
+
+#### Part A: Claude Code
+
+[`.mcp.json`](../../.mcp.json) in the repo root is the standard way to share an MCP server with a project:
+
+```json
+{
+  "mcpServers": {
+    "newsletter": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "newsletter_studio.server.main"]
+    }
+  }
+}
+```
+
+| Part | Meaning |
+|---|---|
+| `"newsletter"` | The name Claude Code uses for this server (tools show up as `mcp__newsletter__save_idea`) |
+| `command` + `args` | How Claude Code starts the server: the same stdio pattern as the Inspector |
+| **Project scope** | The file is committed, so anyone who clones the repo gets the server (after `uv sync`) |
+
+**Security:** Claude Code **never starts a project's server without your approval**. `claude mcp list` shows `⏸ Pending approval` until you approve it. A cloned repo can't run code on your machine just by being opened.
+
+**Test it:**
+1. Open **the `newsletter-studio` folder** in VS Code (or run `claude` inside it), so Claude Code finds `.mcp.json`.
+2. Start a new Claude Code chat and **approve** the `newsletter` server when asked. Check with `/mcp`: it should show **connected** with 6 tools.
+3. Try:
+
+| Type in Claude Code | Building block | What to look for |
+|---|---|---|
+| *"Save an idea called 'MCP security for enterprises' tagged security, then list my ideas"* | 🔧 Tools | Claude asks permission to call `save_idea`, then `list_ideas` |
+| *"@"* and pick `newsletter:style://guide`, then *"Summarize my style rules"* | 📄 Resources | **You** attach the resource; Claude reads it with no tool call |
+| *"/"* and pick `mcp__newsletter__outline_article`, topic *"What is MCP?"* | 💬 Prompts | The prompt fills in and Claude writes the outline |
+
+This uses your **real** database (`data/studio.db`). Check it afterwards with `sqlite3 data/studio.db "SELECT * FROM ideas"`.
+
+#### Part B: my LangGraph agent (Ollama)
+
+```bash
+uv run python examples/phase1/step4_langgraph_agent.py
+```
+
+**A surprise: there was no ready-made adapter.** The usual package, `langchain-mcp-adapters` (0.3.2), only supports **MCP SDK v1**; installing it would downgrade `mcp` to 1.30 and break `MCPServer`. So I wrote my own in [`mcp_adapter.py`](../../src/newsletter_studio/mcp_adapter.py), about 40 lines:
+
+| MCP side | → | LangChain side |
+|---|---|---|
+| `tools/list` → `tool.name` | → | `StructuredTool(name=...)` |
+| `tool.description` (the docstring) | → | `description=...` |
+| `tool.input_schema` (JSON Schema) | → | `args_schema=...`, used as-is |
+| `tools/call` | ← | the tool's `coroutine` calls `session.call_tool()` |
+| `is_error=True` | → | `ToolException` + `handle_tool_error=True`: the message goes **back to the model** instead of crashing the agent |
+| (no content blocks) | → | `"(no results)"`, so an empty list isn't an ambiguous empty string |
+| Parallel calls in one turn | → | A shared `asyncio.Lock`: calls run **one at a time, in the order the model asked** (see the race in Lessons learned) |
+
+The script shows **all three controllers** at work:
+
+| Building block | Who uses it in this script |
+|---|---|
+| 🔧 Tools | The **model** picks from the 6 loaded tools |
+| 📄 Resource `style://guide` | **My code** (the app) reads it and puts it in the system prompt. The model never asks for it |
+| 💬 Prompt | Not used here; try it in Claude Code |
+
+**What to look for** (3 requests in one conversation, demo database `data/step4_demo.db`):
+
+| Request | The model should |
+|---|---|
+| 1. "Save two ideas … then list my new ideas" | Call `save_idea` twice, then `list_ideas` |
+| 2. "Write a 3-sentence draft for the MCP security idea and save it" | Find the right `idea_id` from the conversation (ids, not text), then call `save_draft` |
+| 3. "Save a one-line draft for idea 42" | Refuse, because it already knows the real ids from earlier results. Or: try it, get the `ToolError`, call `list_ideas`, and explain |
+
 ## Results
 
 ![MCP Inspector connected to the newsletter-studio server, running readability_score](../../docs/images/phase1-mcp-inspector.png)
@@ -294,6 +380,17 @@ The difference makes sense: tool errors go back to the **model** so it can retry
 
 **Step 3 run** (`step3_resources_prompts.py`): all three capabilities `True`; 1 resource plus 1 template listed; `style://guide` and `drafts://1` read back correctly; `drafts://999` raised `MCPError -32602`; `outline_article` returned one user message containing the topic, the audience and the full style guide.
 
+**Step 4A, Claude Code:** with `.mcp.json` in place and the server approved, all three building blocks worked: Claude chose `mcp__newsletter__save_idea` and `list_ideas` by itself (asking permission before each call), answered from `@newsletter:style://guide` with no tool call, and ran `/mcp__newsletter__outline_article` as a slash command. The same server, with no code changes, served a cloud model (Claude) and a local one (Qwen).
+
+**Step 4 runs, LangGraph + Qwen3 8B** (`step4_langgraph_agent.py`, about 1 minute per run). The first runs found three problems; after fixing them, 3 of 3 runs were clean:
+
+| | First runs | After the fixes (3 of 3 runs) |
+|---|---|---|
+| `tags` | Sent as `{'security': 'security'}` every time → validation error → sometimes retried, sometimes gave up | A correct list, `['security']`, on the first try |
+| `list_ideas` after the saves | `(no results)`: ran **at the same time** as the saves (a race) | Returns both ideas |
+| Request 2 | Correct only when request 1 had worked | Correct `idea_id`, draft saved in the style guide's voice |
+| Request 3 (idea 42) | Tried it → `ToolError` → called `list_ideas` in one run, **made up a list** in another | Refuses immediately: it knows the real ids from earlier results |
+
 ## Lessons learned
 
 **The Inspector found a bug in my own tool.** The single word **`hello`** scored **36.6, "difficult"**. One simple word isn't hard to read.
@@ -303,6 +400,20 @@ Why: the Flesch formula penalizes **syllables per word**. "hello" has 2 syllable
 If a model had received "difficult" for "hello", it would have given bad advice, and I'd have blamed the model. **Test tools without AI first.** Fix to make later: return a warning for text shorter than ~2 sentences.
 
 **My first error message was hidden from the model.** On the first run of step 2, the bad-id call returned only *"Error executing tool save_draft"*, and the server printed a long crash traceback. A plain `ValueError` counts as a crash in SDK v2, so its message is withheld. Raising `ToolError` for expected failures fixed it. Without that, a model would retry blindly instead of calling `list_ideas`.
+
+**A small model kept sending the wrong type, and the fix was in my tool, not the model.** Qwen sent `tags` as `{'security': 'security'}` on every run. The schema only said `anyOf: [array, null]`, with no description and no example. After adding `Field(description="A JSON LIST of lowercase strings, e.g. [\"mcp\", \"security\"]")` and making the type a plain `array`, it got it right on the first try every time. **Parameter descriptions are prompts.** Enterprise APIs have the same rule: a field without documentation gets misused.
+
+```python
+tags: Annotated[list[str], Field(description='A JSON LIST of lowercase strings, e.g. ["mcp", "security"]. Not an object.')] = []
+```
+
+**Parallel tool calls caused a race condition.** The model asked for `save_idea`, `save_idea` and `list_ideas` **in one turn**. LangGraph ran all three at once, and the server handles each on its own thread, so `list_ideas` read the database before the saves had finished. It returned nothing, and the model told me my tool was broken. Fix: the adapter runs one session's calls **one at a time, in the order requested** (the same idea as `parallel_tool_calls=False` in the OpenAI and Anthropic APIs).
+
+**My `ToolError` message worked, when the model used it.** For idea 42, the error said "Call list_ideas to see valid ids". In one run the model did exactly that. In another, with the same code, it **made up a list from memory**. Same input, different behavior: that's why agents need **evals** (Phase 7), not one successful demo. A clearer system prompt ("If a tool error suggests a next step, take it") helped.
+
+**One root cause can look like many problems.** The wrong `tags` type made the saves fail, which made the list empty, which made the draft use a wrong id, which made the final answer wrong. **Fix the first failure in the chain first.**
+
+**Libraries lag behind protocols.** `langchain-mcp-adapters` didn't support MCP SDK v2 yet. Writing the adapter myself took about 40 lines and showed that there's no magic: MCP tools already carry a name, a description and a JSON Schema, which is everything an agent framework needs.
 
 **The Inspector tells you where a problem is:**
 - The tool fails or misbehaves in the Inspector → the problem is the **server**.
@@ -321,6 +432,9 @@ If a model had received "difficult" for "hello", it would have given bad advice,
 | Run `sqlite3 data/studio.db "SELECT * FROM ideas"` | Terminal | The data is just a file; MCP isn't magic storage |
 | Edit a rule in `data/style_guide.md`, rerun step 3 | `data/` | Resources are live: the change appears with no restart of your code |
 | Call `get_prompt` with an empty `topic`, or none at all | `step3_resources_prompts.py` | Required prompt arguments are enforced |
+| Remove the style guide from the system prompt, rerun step 4 | `step4_langgraph_agent.py` | How much the resource shapes the draft's voice |
+| Change a tool's docstring to be vague ("Saves stuff") | `server/main.py` | The model starts misusing the tool: descriptions are prompts |
+| Set `MODEL_PROVIDER=anthropic` in `.env` (needs an API key) | `.env` | The same server with a different model: compare the tool choices |
 
 ## Done when
 
@@ -331,4 +445,6 @@ If a model had received "difficult" for "hello", it would have given bad advice,
 - [x] I can explain the difference between `ToolError` and a crash
 - [x] The resource and prompt work (step 3)
 - [x] I can explain who controls tools vs. resources vs. prompts
-- [ ] Claude Code **and** my LangGraph agent use the server (step 4)
+- [x] My LangGraph agent uses the server through my own adapter (step 4B)
+- [x] Claude Code uses the server's tools, resource and prompt (step 4A)
+- [x] I can explain what an MCP → LangChain adapter does
